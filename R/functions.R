@@ -1315,6 +1315,14 @@ run_AMOPLS <- function(datamatrix,
     }
 
     temp_dt <- temp %>%
+      # PATCH (SpectraMinds 2026-09-26): data.table >= 1.18 rejects rbindlist
+      # when a column is integer in one parallel worker's result and double in
+      # another ("Column N of result for group G is type 'integer' but expecting
+      # type 'double'"). Coerce integer columns to double per element first.
+      lapply(function(d) {
+        for (cc in names(d)) if (is.integer(d[[cc]])) d[[cc]] <- as.numeric(d[[cc]])
+        d
+      }) %>%
       rbindlist() %>%
       merge(., iter_template, on = "Iter")
 
