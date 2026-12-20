@@ -680,10 +680,17 @@ fun_Multiblock <- function(s) {
 #'
 #' Application of the K-OPLS model training function to the multiblock dataset from kopls package.
 #'
+#' Tolerances are tried in the order 10^-(5*j), j = 1..100, and the loop stops
+#' at the first tolerance that fits.  (From j = 65 the tolerance underflows to
+#' 0, which disables the rcond check in \code{solve}.)
+#'
 #' @inheritParams koplsModel_custom
 #'
-#' @return Results from the K-OPLS model function
+#' @return Results from the K-OPLS model function, or \code{NULL} if the fit
+#'   failed at every tolerance.  A failure is reported with \code{message()}
+#'   of the error text only, so no error condition escapes this function.
 fun_kopls <- function(K, Y, A, nox) {
+  result <- NULL
   for (j in 1:100) {
     # j <- 1
     tol <- 10^-(5*j)
@@ -698,20 +705,21 @@ fun_kopls <- function(K, Y, A, nox) {
                         tol = tol),
       error = function (e) {e})
 
-    if (inherits(result, "error")) {
-      message("Collinerarity problem in solve function, setting tolerance to: ", tol)
-      j <- j+1
-    } else {
-      j <- 100
+    if (!inherits(result, "error")) {
+      ## First success wins: stop here so a later tolerance cannot overwrite it.
+      break
     }
+    message("Collinearity problem in solve function at tolerance ", tol,
+            ", retrying with a smaller tolerance")
   }
 
   if (inherits(result, "error")) {
-    message(result)
+    ## Emit the error TEXT, not the condition: message(<condition>) re-signals
+    ## the error and would be caught by an enclosing tryCatch(error = ).
+    message("kOPLS fit failed at every tolerance: ", conditionMessage(result))
     return(NULL)
-  } else {
-    return(result)
   }
+  return(result)
 }
 
 
@@ -732,6 +740,8 @@ fun_plot_ortho <- function(s) {
   ## check if there is multiple result
   `R2Y p-value` <- Ortho_nb <- R2Y <- R2Y_pval <- Iteration <- x <- y <- NULL
   if (!is.list(s)) {stop("Perform run_AMOPLS with multiple nb_compo_orthos")}
+  ## Iterate over the orthogonal models only (skip e.g. the top-level perm_dropped).
+  if (any(grepl("^orthoNb_", names(s)))) {s <- s[grepl("^orthoNb_", names(s))]}
   lapply(s, function(x) {
     # x <- s[[1]]
     data.table("R2Y" = x$kOPLS$R2Yhat %>% {.[length(.)]},
@@ -1080,6 +1090,7 @@ fun_outputs <- function(s) {
 #'     \item \code{Multiblock} Outcomes from the Multiblock_clustering function : multiblock X and Y-matrices
 #'     \item \code{kOPLS} Outcomes from the kOPLS Model - cf kopls::koplsModels
 #'     \item \code{outcomes} Main outcomes from AMOPLS - cf fun_outputs for details}
+#'   or \code{NULL} when the kOPLS fit fails at every tolerance (see fun_kopls).
 fun_AMOPLS <- function(Data,
                        equation.elements = "1",
                        scaling = FALSE,
@@ -1108,6 +1119,11 @@ fun_AMOPLS <- function(Data,
               .$general$Nb_compo_pred,
               .$general$Nb_compo_ortho)
   }
+
+  ## fun_kopls returns NULL when the kOPLS fit fails at every tolerance.
+  ## Propagate it so fun_temp_perm drops the permutation and run_AMOPLS stops
+  ## with its collinearity message for the unpermuted fit.
+  if (is.null(t_multiblock$kOPLS)) {return(NULL)}
 
   # t <- fun_outputs(t) most long task, perform only on demand
   return(t_multiblock)
@@ -1164,7 +1180,14 @@ fun_temp_perm <- function(Data, equation.elements, scaling, Nb_compo_ortho, perm
 #' @return \code{s} List containing all the information about the AMOPLS model, organized in 2 groups :
 #' \itemize{
 #'     \item \code{general} General information about the parameters
-#'     \item \code{output} Main outcomes from AMOPLS}
+#'     \item \code{output} Main outcomes from AMOPLS
+#'     \item \code{perm_dropped} data.frame with columns \code{Effect} (effect codes as in the
+#'       permutation output) and \code{n_dropped} (integer): permutations whose kOPLS fit
+#'       failed and were dropped.  Permutation p-values are computed over the
+#'       N = nb_perm - n_dropped completed permutations as #(perm >= observed) / N,
+#'       floored at 1/N; \code{PermNb} still reports the requested nb_perm.}
+#'   one such list per \code{orthoNb_<k>} element, plus a top-level \code{perm_dropped}
+#'   summed over the orthogonal models.
 #' @export
 #'
 #' @examples
@@ -1324,7 +1347,17 @@ run_AMOPLS <- function(datamatrix,
         d
       }) %>%
       rbindlist() %>%
+      {if (nrow(.) == 0) {data.table(Iter = numeric(), RSR = numeric(), RSS = numeric(), R2Y = numeric())} else {.}} %>%
       merge(., iter_template, on = "Iter")
+
+    ## Permutations whose kOPLS fit failed come back NULL from fun_temp_perm and
+    ## are absent from temp_dt.  Count them per ortho and effect; the p-values
+    ## below are computed over the permutations that completed only.
+    perm_dropped_dt <- iter_template[, list(n_dropped = sum(!Iter %in% temp_dt$Iter)), by = c("Ortho", "Effect")]
+    if (perm_dropped_dt[, sum(n_dropped)] > 0) {
+      message("rAMOPLS: ", perm_dropped_dt[, sum(n_dropped)], " of ", nrow(iter_template),
+              " permutations were dropped because their kOPLS fit failed")
+    }
 
     ## P-value calculation
     output_pval <- lapply(1:length(nb_compo_orthos), function(cp) {
@@ -1335,8 +1368,17 @@ run_AMOPLS <- function(datamatrix,
           # effect <- iter_template[, unique(Effect)][[2]]
           subset_perm <- temp_dt[Ortho == nb_compo_orthos[[cp]] & Effect == effect, x, with = F][[1]]
           subset_ori <- unlist(result_original[[cp]]$outputs$summary[Effect == effect, x, with = F])
-          temp_subset <- length(which(subset_perm >= subset_ori))/length(subset_perm)
-          if (temp_subset == 0) {temp_subset <- 1/length(subset_perm)}
+          ## N = completed permutations (nb_perm - n_dropped).  Floor convention
+          ## unchanged: p = #(perm >= observed) / N, and p = 1/N when no
+          ## permutation reaches the observed value.  NA if none completed.
+          n_done <- length(subset_perm)
+          if (n_done == 0) {
+            warning("rAMOPLS: no permutation completed for effect ", effect, "; p-value set to NA")
+            temp_subset <- NA_real_
+          } else {
+            temp_subset <- length(which(subset_perm >= subset_ori))/n_done
+            if (temp_subset == 0) {temp_subset <- 1/n_done}
+          }
           effect_name <- data.table(Effect_name = result_original[[cp]]$general$factor_names[which(factors_element %in% effect)])
           output <- data.table(effect, effect_name, temp_subset)
           setnames(output, c("Effect", "Effect_name", paste0(x, "_pvalue")))
@@ -1351,13 +1393,22 @@ run_AMOPLS <- function(datamatrix,
       x[order(Effect)]
     })
 
-    output <- mapply(function(x, y, z) {
+    output <- mapply(function(x, y, z, o) {
       # x <- result_original[[1]]
       # y <- output_pval[[1]]
       x$outputs$Permutation_result <- list("summary" = y,
                                            "details" = z)
+      x$perm_dropped <- data.frame(
+        Effect = factors_element,
+        n_dropped = vapply(factors_element, function(eff) {
+          as.integer(perm_dropped_dt[Ortho == o & Effect == eff, sum(n_dropped)])
+        }, integer(1), USE.NAMES = FALSE),
+        stringsAsFactors = FALSE
+      )
       return(x)
-    }, result_original, output_pval, split(temp_dt, temp_dt$Ortho), SIMPLIFY = F)
+    }, result_original, output_pval,
+    split(temp_dt, factor(temp_dt$Ortho, levels = nb_compo_orthos)),
+    nb_compo_orthos, SIMPLIFY = F)
     names(output) <- paste0("orthoNb_", nb_compo_orthos)
     return(output)
   })
@@ -1397,7 +1448,8 @@ run_AMOPLS <- function(datamatrix,
           "Permutation_result" = temp_dt$outputs$Permutation_result["summary"],
           "VIP" = fun_VIP(temp_dt),
           "Summary" = fun_AMOPLS_summary(temp_dt)
-        )
+        ),
+        "perm_dropped" = temp_dt$perm_dropped
       )
       return(output)
     })
@@ -1585,12 +1637,26 @@ run_AMOPLS <- function(datamatrix,
           "Permutation_result" = output_Perm,
           "Summary" = output_Summary,
           "VIP" = output_VIP
+        ),
+        ## Failed (dropped) permutations per effect, summed over subsampling runs.
+        "perm_dropped" = data.frame(
+          Effect = temp_orthon[[1]]$perm_dropped$Effect,
+          n_dropped = as.integer(Reduce(`+`, lapply(temp_orthon, function(x) {x$perm_dropped$n_dropped}))),
+          stringsAsFactors = FALSE
         )
       )
     )
   })
 
   names(results_combined) <- names(output[[1]])
+  ## Top-level copy: dropped permutations per effect, summed over the orthogonal
+  ## models (identical to orthoNb_<k>$perm_dropped when one ortho is fitted).
+  results_combined$perm_dropped <- data.frame(
+    Effect = results_combined[[1]]$perm_dropped$Effect,
+    n_dropped = as.integer(Reduce(`+`, lapply(results_combined[grep("^orthoNb_", names(results_combined))],
+                                              function(x) {x$perm_dropped$n_dropped}))),
+    stringsAsFactors = FALSE
+  )
   return(results_combined)
 }
 
