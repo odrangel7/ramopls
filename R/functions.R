@@ -1187,7 +1187,11 @@ fun_temp_perm <- function(Data, equation.elements, scaling, Nb_compo_ortho, perm
 #'       N = nb_perm - n_dropped completed permutations as #(perm >= observed) / N,
 #'       floored at 1/N; \code{PermNb} still reports the requested nb_perm.}
 #'   one such list per \code{orthoNb_<k>} element, plus a top-level \code{perm_dropped}
-#'   summed over the orthogonal models.
+#'   with the same columns.  WARNING: the top-level \code{n_dropped} is SUMMED over
+#'   the orthogonal models.  N = nb_perm - n_dropped holds per orthogonal model only,
+#'   so when more than one \code{nb_compo_orthos} is fitted use
+#'   \code{orthoNb_<k>$perm_dropped} for the model whose p-values you report.  The
+#'   two are identical when a single orthogonal model is fitted.
 #' @export
 #'
 #' @examples
@@ -1649,8 +1653,9 @@ run_AMOPLS <- function(datamatrix,
   })
 
   names(results_combined) <- names(output[[1]])
-  ## Top-level copy: dropped permutations per effect, summed over the orthogonal
-  ## models (identical to orthoNb_<k>$perm_dropped when one ortho is fitted).
+  ## Top-level copy: dropped permutations per effect, SUMMED over the orthogonal
+  ## models.  N = nb_perm - n_dropped holds per ortho only: with several orthos,
+  ## use orthoNb_<k>$perm_dropped.  Identical to it when one ortho is fitted.
   results_combined$perm_dropped <- data.frame(
     Effect = results_combined[[1]]$perm_dropped$Effect,
     n_dropped = as.integer(Reduce(`+`, lapply(results_combined[grep("^orthoNb_", names(results_combined))],

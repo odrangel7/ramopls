@@ -17,7 +17,10 @@ AMOPLS_result <- run_AMOPLS(
   parallel = F,
   debug = F)
 
-AMOPLS_result_parallel <- run_AMOPLS(
+## The parallel run needs the optional future + furrr packages (Enhances);
+## skip it rather than fail the whole file when they are not installed.
+has_parallel <- requireNamespace("future", quietly = TRUE) && requireNamespace("furrr", quietly = TRUE)
+AMOPLS_result_parallel <- if (has_parallel) run_AMOPLS(
   data_exemple$datamatrix,
   data_exemple$samplemetadata,
   factor_names = c("Exposure time", "Dose"),
@@ -42,17 +45,24 @@ AMOPLS_result_unbalanced <- run_AMOPLS(
   parallel = F,
   debug = F)
 
-data_list <- list(
+data_list <- Filter(Negate(is.null), list(
   AMOPLS_result,
   AMOPLS_result_parallel,
   AMOPLS_result_unbalanced
-)
+))
+
+test_that("parallel run (needs future + furrr)", {
+  skip_if_not(has_parallel, "future/furrr not installed")
+  expect_false(is.null(AMOPLS_result_parallel))
+})
 
 test_that("Testing run_AMOPLS structure", {
   t <- lapply(
     data_list, function(x) {
       expect_equal(class(x), "list")
-      expect_equal(length(x), max(nb_compo_orthos))
+      expect_equal(length(grep("^orthoNb_", names(x))), max(nb_compo_orthos))
+      expect_true(all(names(x) %in% c(paste0("orthoNb_", nb_compo_orthos), "perm_dropped")))
+      expect_equal(names(x$perm_dropped), c("Effect", "n_dropped"))
       expect_equal(unique(x[[1]]$output$Permutation_result$PermNb), PermNb)
     }
   )

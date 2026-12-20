@@ -1,4 +1,4 @@
-# rAMOPLS 1.0 (odrangel7 fork)
+# rAMOPLS 1.0.1 (odrangel7 fork)
 
 ## Bug fixes (2026-12-20)
 
@@ -24,8 +24,10 @@
   (the effect codes used in the permutation output, e.g. `"1"`, `"2"`,
   `"12"`) and `n_dropped` (integer, 0 when none). It is stored in every
   `orthoNb_<k>` element and, summed over the orthogonal models, at the top
-  level of the result. With subsampling, counts are summed over the
-  subsampling runs.
+  level of the result. The top-level counts are summed over the orthogonal
+  models; N = nb_perm - n_dropped holds per orthogonal model only, so with
+  several `nb_compo_orthos` use `orthoNb_<k>$perm_dropped`. With subsampling,
+  counts are summed over the subsampling runs.
 * Permutation p-values are computed over the permutations that completed,
   N = nb_perm - n_dropped, with the existing convention
   p = #(permuted >= observed) / N, floored at 1/N when no permutation reaches
@@ -33,6 +35,10 @@
   completed for an effect, its p-value is `NA` with a warning. `PermNb` still
   reports the requested `nb_perm`.
 * `fun_plot_ortho()` iterates only over the `orthoNb_<k>` elements.
+* Version bumped to 1.0.1 so `packageVersion()` distinguishes this build.
+* Tests updated for the new result shape; `test-perm_dropped.R` covers forced
+  permutation failures, the N = nb_perm - n_dropped denominator, the all-dropped
+  NA + warning case and the failed unpermuted fit.
 
 ## Not changed
 
